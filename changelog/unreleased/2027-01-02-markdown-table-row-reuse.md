@@ -1,0 +1,1 @@
+- Reuse settled Markdown table rows between frames again: `row_index` was set on each cached row after it left the memo, so no row matched its cached copy and every row was rebuilt, applied and painted on every frame. It is now set inside the cached build, for streaming, windowed and `TablePlan` rows.
