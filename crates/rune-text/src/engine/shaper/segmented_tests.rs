@@ -820,3 +820,56 @@ fn closed_span_cache_collapses_headings_and_preserves_0ulp_parity_across_fonts()
     assert_eq!(de.warm.shaper.retained_bytes(), 0);
     assert_eq!(de.warm.shaper.last_reported_bytes, 0);
 }
+
+#[test]
+fn runs_beside_other_scripts_shape_only_their_ends_and_match_full_shaping() {
+    const PROSE: &str = "Amber lantern orchard quiet harbor, copper meadow signal drift. ";
+    let mut eng = DualEngine::new();
+    eng.warm_inter();
+
+    // A long ASCII run after another script submits a bounded number of bytes, not the whole run.
+    let text = format!("\u{416} {}", PROSE.repeat(32));
+    eng.check_inter(&text, "first sight");
+    let (hits, _, _, bytes) = eng.check_inter(&format!("{text}tail"), "appended");
+    assert!(hits > 0, "the ASCII run must use the table");
+    assert!(bytes < 256, "submitted {bytes} bytes for a {} byte run", text.len());
+
+    // A short closed span (`3: S`) at any distance before the end must not merge into the end's
+    // span without its left guard, which would send the whole run back to full shaping.
+    for gap in 0..PROSE.len() {
+        let text = format!("{}3: Section {}\u{416}", PROSE.repeat(32), &PROSE[..gap]);
+        let (_, _, _, bytes) = eng.check_inter(&text, &format!("closed span {gap} bytes before the end"));
+        assert!(bytes < 256, "gap {gap}: submitted {bytes} bytes");
+    }
+
+    // Case-sensitive punctuation, arrows, fractions and ligatures at and near both ends, beside
+    // letters that Inter's contextual rules do and do not cover.
+    const SIDES: &[&str] = &[
+        "\u{416}", "\u{436}", "\u{3A9}", "\u{3C9}", "\u{6F22}", "\u{5D0}", "\u{416}\u{301}", "\u{1F600}", "\u{2705}", "\u{416} ", "\u{3A9}(", "\u{2192}", "\u{C9}",
+    ];
+    const PARTS: &[&str] = &[
+        "(", ")", "[", "]", "{", "}", ":", "-", "->", "-->", "<-", "=>", "!=", "x", "A", "H", "@", "1/2", "3x4", "0x1F", "fi", "ffl", "AV", "To",
+        " ", "  ", "--", "...", "+", "*", "\"", "'", "amber", "QUIET", "Amber lantern orchard quiet harbor", "copper meadow signal drift",
+    ];
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let semi = FontWeight::new(600.0);
+    for case in 0..1_500 {
+        let mut text = String::new();
+        for _ in 0..1 + next(3) {
+            if next(4) != 0 { text.push_str(SIDES[next(SIDES.len())]); }
+            for _ in 0..next(40) { text.push_str(PARTS[next(PARTS.len())]); }
+        }
+        if next(3) != 0 { text.push_str(SIDES[next(SIDES.len())]); }
+        let family = if next(5) == 0 { eng.mono } else { eng.inter };
+        let mut span = SpanInput::plain(FamilyStack::from_slice(&[family]), [13.0, 14.0, 27.5][next(3)]);
+        if next(3) == 0 { span.weight = semi; }
+        if next(6) == 0 { span.letter_spacing = 0.25; }
+        eng.check_span(&text, &span, &[], &format!("case {case} {text:?}"));
+    }
+}

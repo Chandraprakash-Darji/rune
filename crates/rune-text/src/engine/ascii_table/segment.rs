@@ -96,12 +96,16 @@ impl AsciiShapeTable {
         if !text_is_plain_ascii { allowed &= !self.non_ascii_context_unsafe_mask; }
         if !whole_text { allowed &= !self.edge_context_unsafe_mask; }
         if (used_mask & !allowed) != 0 { return None; }
-        self.plan_segments_inner(bytes, 0..n, used_mask, whole_text, whole_text, allow_closed)
+        self.plan_segments_inner(bytes, 0..n, used_mask, whole_text, whole_text, allow_closed, (0, 0))
     }
 
     /// Like [`Self::plan_segments`], inspecting up to [`rune_font::MAX_CONTEXT_CODEPOINTS`] bytes
     /// of surrounding `full_bytes` context on each side of `run_range` so sub-runs touching
     /// `edge_context_unsafe_mask` can still isolate sparse dirty triggers with clean slices.
+    ///
+    /// Outer context the table cannot model (an emoji or another script beside the run) only
+    /// reaches anchors within `segment_guard` bytes of that end, so just the ends are shaped with
+    /// their real context instead of the whole run.
     pub fn plan_segments_in_context(
         &self,
         full_bytes: &[u8],
@@ -127,12 +131,20 @@ impl AsciiShapeTable {
             return None;
         }
         let (at_start, at_end) = (run_range.start == 0, run_range.end == full_bytes.len());
-        let win = self.outer_context_window(full_bytes, run_range, used_mask)?;
+        let Some(win) = self.outer_context_window(full_bytes, run_range, used_mask) else {
+            // Anchors that reach outside, plus the input sequence of the last one.
+            let edge = usize::from(self.segment_guard) + usize::from(self.segment_pad);
+            let edges = (if at_start { 0 } else { edge }, if at_end { 0 } else { edge });
+            if edges.0 + edges.1 + MIN_SEGMENT_CLEAN_BYTES > n { return None; }
+            return self.plan_segments_inner(run_bytes, 0..n, used_mask, at_start, at_end, true, edges);
+        };
         self.plan_segments_inner(
-            win.bytes, win.local_start..win.local_end, win.ctx_mask, at_start, at_end, true,
+            win.bytes, win.local_start..win.local_end, win.ctx_mask, at_start, at_end, true, (0, 0),
         )
     }
 
+    /// `edges` are byte counts at the run's start and end that are always planned as dirty.
+    #[allow(clippy::too_many_arguments)]
     fn plan_segments_inner(
         &self,
         ctx_bytes: &[u8],
@@ -141,17 +153,19 @@ impl AsciiShapeTable {
         at_text_start: bool,
         at_text_end: bool,
         allow_closed: bool,
+        edges: (usize, usize),
     ) -> Option<SegmentPlan> {
         let (local_start, local_end) = (local.start, local.end);
         let n = local_end - local_start;
-        if (ctx_mask & self.fallback_first_mask) == 0 || (ctx_mask & self.fallback_second_mask) == 0 {
+        let has_edges = edges != (0, 0);
+        if !has_edges && ((ctx_mask & self.fallback_first_mask) == 0 || (ctx_mask & self.fallback_second_mask) == 0) {
             return None;
         }
         let check_pairs = (ctx_mask & self.pair_first_mask) != 0
             && (ctx_mask & self.pair_second_mask) != 0;
         let ctx_rules = self.context_rules.as_deref();
         let (active_ctx, active_in0) = ctx_rules.map_or((0, 0), |ctx| ctx.active_for(ctx_mask));
-        if !check_pairs && active_ctx == 0 {
+        if !has_edges && !check_pairs && active_ctx == 0 {
             return None;
         }
 
@@ -192,13 +206,23 @@ impl AsciiShapeTable {
                     );
                 }
             }
-            let match_len = pair_len.max(ctx_len);
+            let edge_len = if i == 0 {
+                edges.0
+            } else if i == n - edges.1 {
+                edges.1
+            } else {
+                0
+            };
+            let match_len = pair_len.max(ctx_len).max(edge_len);
             if match_len > 0 {
                 let last_end = (len > 0).then(|| {
                     (if overflow.is_empty() { inline[len - 1].1 } else { overflow[len - 1].1 }) as usize
                 });
                 let closed = if pair_len == 0
+                    && edge_len == 0
                     && can_close
+                    // The end edge starts a pad early; merging must not cost this span its left pad.
+                    && (edges.1 == 0 || i + 1 + 2 * pad + edges.1 < n)
                     && len < 64
                     && let Some(ctx) = ctx_rules
                 {
