@@ -97,7 +97,7 @@ fn known_answer_checksums_and_incremental() {
     assert_eq!(adler32(b"123456789"), 0x091E_01DE);
     assert_eq!(adler32(b"Hello, world!"), 0x205E_048A);
 
-    // Exercise slicing-by-8 and Adler-32 NMAX=5552 boundaries.
+    // Exercise slicing-by-16 and Adler-32 NMAX=5552 boundaries.
     let data = prng_bytes(20_000, 0x1234);
     let full_crc = crc32(&data);
     let full_adler = adler32(&data);

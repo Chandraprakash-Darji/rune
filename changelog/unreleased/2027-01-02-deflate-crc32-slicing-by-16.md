@@ -1,0 +1,1 @@
+- Speed up `rune_deflate::crc32` and `Crc32` on inputs of about 64 bytes and up by reading 16 bytes per step instead of 8 (slicing-by-16). Checksums are unchanged, and the lookup table grows from 8 KiB to 16 KiB.

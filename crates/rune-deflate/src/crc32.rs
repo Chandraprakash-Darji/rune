@@ -1,10 +1,10 @@
-//! IEEE 802.3 CRC-32 (`0xEDB8_8320`) using a compile-time slicing-by-8 lookup table (8 KiB).
+//! IEEE 802.3 CRC-32 (`0xEDB8_8320`) using a compile-time slicing-by-16 lookup table (16 KiB).
 
 const POLY: u32 = 0xEDB8_8320;
 
-// Single shared 8 KiB slicing-by-8 table so inlined/cross-CGU callers do not duplicate it.
-static CRC_TABLES: [[u32; 256]; 8] = {
-    let mut tables = [[0u32; 256]; 8];
+// Single shared 16 KiB slicing-by-16 table so inlined/cross-CGU callers do not duplicate it.
+static CRC_TABLES: [[u32; 256]; 16] = {
+    let mut tables = [[0u32; 256]; 16];
     let mut i = 0usize;
     while i < 256 {
         let mut c = i as u32;
@@ -17,7 +17,7 @@ static CRC_TABLES: [[u32; 256]; 8] = {
         i += 1;
     }
     let mut t = 1usize;
-    while t < 8 {
+    while t < 16 {
         let mut i = 0usize;
         while i < 256 {
             let prev = tables[t - 1][i];
@@ -64,11 +64,23 @@ impl Crc32 {
     /// Feeds `bytes` into the running CRC-32 checksum.
     pub fn update(&mut self, bytes: &[u8]) {
         let mut crc = self.state;
-        let chunks = bytes.chunks_exact(8);
-        let remainder = chunks.remainder();
-        for chunk in chunks {
-            let lo = crc ^ u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-            let hi = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        let (blocks, remainder) = bytes.as_chunks::<16>();
+        for block in blocks {
+            let mut next = 0u32;
+            for (i, word) in block.as_chunks::<4>().0.iter().enumerate() {
+                let w = u32::from_le_bytes(*word) ^ if i == 0 { crc } else { 0 };
+                let t = 12 - 4 * i;
+                next ^= CRC_TABLES[t + 3][(w & 0xff) as usize]
+                    ^ CRC_TABLES[t + 2][((w >> 8) & 0xff) as usize]
+                    ^ CRC_TABLES[t + 1][((w >> 16) & 0xff) as usize]
+                    ^ CRC_TABLES[t][(w >> 24) as usize];
+            }
+            crc = next;
+        }
+        let (words, remainder) = remainder.as_chunks::<8>();
+        for word in words {
+            let lo = crc ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+            let hi = u32::from_le_bytes([word[4], word[5], word[6], word[7]]);
             crc = CRC_TABLES[7][(lo & 0xff) as usize]
                 ^ CRC_TABLES[6][((lo >> 8) & 0xff) as usize]
                 ^ CRC_TABLES[5][((lo >> 16) & 0xff) as usize]

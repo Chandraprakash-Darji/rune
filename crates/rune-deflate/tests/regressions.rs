@@ -938,3 +938,54 @@ fn zlib_deflater_matches_one_shot_across_windows_and_levels() {
     assert_eq!(stream(tail, 9, &[1, 10_240], &mut scratch), expected9);
     assert_eq!(stream(tail, 255, &[262_144], &mut scratch), expected9);
 }
+
+#[test]
+fn crc32_matches_bitwise_reference_across_lengths_alignments_splits_and_combine() {
+    use rune_deflate::{Crc32, crc32, crc32_combine};
+
+    fn reference(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0u32, |crc, &b| {
+            (0..8).fold(crc ^ u32::from(b), |c, _| {
+                (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+            })
+        })
+    }
+
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let data: Vec<u8> = (0..65_536)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        })
+        .collect();
+    // Long enough to read every entry of every table.
+    assert_eq!(crc32(&data), reference(&data));
+    for start in 0..17 {
+        for len in 0..160 {
+            let bytes = &data[start..start + len];
+            let expected = reference(bytes);
+            assert_eq!(crc32(bytes), expected, "start {start} len {len}");
+
+            for at in [1, 7, 8, 15, 16, 17, 31, len / 3, len / 2] {
+                let (head, tail) = bytes.split_at(at.min(len));
+                let mut split = Crc32::new();
+                split.update(head);
+                split.update(tail);
+                assert_eq!(
+                    split.finalize(),
+                    expected,
+                    "start {start} len {len} at {at}"
+                );
+                assert_eq!(
+                    crc32_combine(crc32(head), crc32(tail), tail.len() as u64),
+                    expected,
+                    "combine start {start} len {len} at {at}"
+                );
+            }
+        }
+    }
+}
